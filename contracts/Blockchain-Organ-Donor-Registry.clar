@@ -7,6 +7,10 @@
 (define-constant ERR_INVALID_PRIORITY (err u105))
 (define-constant ERR_ALREADY_MATCHED (err u106))
 (define-constant ERR_NOT_FOUND (err u107))
+(define-constant ERR_NO_NOTIFICATIONS (err u108))
+(define-constant ERR_NOTIFICATION_NOT_FOUND (err u109))
+
+(define-data-var next-notification-id uint u1)
 
 (define-data-var next-donor-id uint u1)
 (define-data-var next-recipient-id uint u1)
@@ -227,4 +231,87 @@
 
 (define-read-only (get-total-matches)
   (- (var-get next-match-id) u1)
+)
+
+
+(define-map notifications
+  uint
+  {
+    donor-id: uint,
+    recipient-id: uint,
+    organ: (string-ascii 20),
+    match-id: uint,
+    notification-block: uint,
+    message: (string-ascii 100),
+    read: bool
+  }
+)
+
+(define-map donor-notifications
+  uint
+  (list 20 uint)
+)
+
+(define-public (create-notification (donor-id uint) (recipient-id uint) (organ (string-ascii 20)) (match-id uint))
+  (let
+    (
+      (notification-id (var-get next-notification-id))
+      (current-notifications (default-to (list) (map-get? donor-notifications donor-id)))
+      (message (concat "Your " (concat organ " matched with recipient #")))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set notifications notification-id {
+      donor-id: donor-id,
+      recipient-id: recipient-id,
+      organ: organ,
+      match-id: match-id,
+      notification-block: stacks-block-height,
+      message: message,
+      read: false
+    })
+    (map-set donor-notifications donor-id (unwrap! (as-max-len? (append current-notifications notification-id) u20) ERR_NO_NOTIFICATIONS))
+    (var-set next-notification-id (+ notification-id u1))
+    (ok notification-id)
+  )
+)
+
+(define-public (mark-notification-read (notification-id uint))
+  (let
+    (
+      (notification (unwrap! (map-get? notifications notification-id) ERR_NOTIFICATION_NOT_FOUND))
+      (donor-id (get donor-id notification))
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get wallet donor)) ERR_UNAUTHORIZED)
+    (map-set notifications notification-id (merge notification { read: true }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-donor-notifications (donor-id uint))
+  (map-get? donor-notifications donor-id)
+)
+
+(define-read-only (get-notification (notification-id uint))
+  (map-get? notifications notification-id)
+)
+
+(define-read-only (get-unread-notifications (donor-id uint))
+  (let
+    (
+      (notification-ids (default-to (list) (map-get? donor-notifications donor-id)))
+    )
+    (filter is-notification-unread notification-ids)
+  )
+)
+
+(define-read-only (is-notification-unread (notification-id uint))
+  (match (map-get? notifications notification-id)
+    notification (not (get read notification))
+    false
+  )
+)
+
+(define-read-only (get-total-notifications)
+  (- (var-get next-notification-id) u1)
 )
