@@ -10,6 +10,13 @@
 (define-constant ERR_NO_NOTIFICATIONS (err u108))
 (define-constant ERR_NOTIFICATION_NOT_FOUND (err u109))
 
+(define-constant ERR_NOT_MEDICAL_PROFESSIONAL (err u110))
+(define-constant ERR_OVERRIDE_EXPIRED (err u111))
+(define-constant ERR_OVERRIDE_EXISTS (err u112))
+(define-constant EMERGENCY_DURATION u144)
+
+(define-data-var next-override-id uint u1)
+
 (define-data-var next-notification-id uint u1)
 
 (define-data-var next-donor-id uint u1)
@@ -314,4 +321,100 @@
 
 (define-read-only (get-total-notifications)
   (- (var-get next-notification-id) u1)
+)
+
+(define-map medical-professionals principal bool)
+
+(define-map emergency-overrides
+  uint
+  {
+    recipient-id: uint,
+    medical-authority: principal,
+    reason: (string-ascii 100),
+    created-block: uint,
+    expires-block: uint,
+    active: bool
+  }
+)
+
+(define-map recipient-override-map uint uint)
+
+(define-public (authorize-medical-professional (professional principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set medical-professionals professional true)
+    (ok true)
+  )
+)
+
+(define-public (create-emergency-override (recipient-id uint) (reason (string-ascii 100)))
+  (let
+    (
+      (override-id (var-get next-override-id))
+      (recipient (unwrap! (map-get? recipients recipient-id) ERR_NOT_FOUND))
+      (existing-override (map-get? recipient-override-map recipient-id))
+      (expiry-block (+ stacks-block-height EMERGENCY_DURATION))
+    )
+    (asserts! (default-to false (map-get? medical-professionals tx-sender)) ERR_NOT_MEDICAL_PROFESSIONAL)
+    (asserts! (is-none existing-override) ERR_OVERRIDE_EXISTS)
+    (asserts! (not (get matched recipient)) ERR_ALREADY_MATCHED)
+    (map-set emergency-overrides override-id {
+      recipient-id: recipient-id,
+      medical-authority: tx-sender,
+      reason: reason,
+      created-block: stacks-block-height,
+      expires-block: expiry-block,
+      active: true
+    })
+    (map-set recipient-override-map recipient-id override-id)
+    (var-set next-override-id (+ override-id u1))
+    (ok override-id)
+  )
+)
+
+(define-public (emergency-match (donor-id uint) (recipient-id uint) (organ (string-ascii 20)))
+  (let
+    (
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+      (recipient (unwrap! (map-get? recipients recipient-id) ERR_NOT_FOUND))
+      (override-id (unwrap! (map-get? recipient-override-map recipient-id) ERR_NOT_FOUND))
+      (override-data (unwrap! (map-get? emergency-overrides override-id) ERR_NOT_FOUND))
+      (match-id (var-get next-match-id))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (get active override-data) ERR_OVERRIDE_EXPIRED)
+    (asserts! (< stacks-block-height (get expires-block override-data)) ERR_OVERRIDE_EXPIRED)
+    (asserts! (get active donor) ERR_NOT_REGISTERED)
+    (asserts! (not (get matched recipient)) ERR_ALREADY_MATCHED)
+    (asserts! (is-valid-organ organ) ERR_INVALID_ORGAN)
+    (asserts! (is-some (index-of (get organs donor) organ)) ERR_INVALID_ORGAN)
+    (map-set matches match-id {
+      donor-id: donor-id,
+      recipient-id: recipient-id,
+      organ: organ,
+      match-block: stacks-block-height,
+      confirmed: false
+    })
+    (map-set recipients recipient-id (merge recipient { matched: true }))
+    (map-set emergency-overrides override-id (merge override-data { active: false }))
+    (var-set next-match-id (+ match-id u1))
+    (ok match-id)
+  )
+)
+
+(define-read-only (get-emergency-override (override-id uint))
+  (map-get? emergency-overrides override-id)
+)
+
+(define-read-only (is-override-active (recipient-id uint))
+  (match (map-get? recipient-override-map recipient-id)
+    override-id (match (map-get? emergency-overrides override-id)
+      override-data (and 
+        (get active override-data) 
+        (< stacks-block-height (get expires-block override-data))
+      )
+      false
+    )
+    false
+  )
 )
