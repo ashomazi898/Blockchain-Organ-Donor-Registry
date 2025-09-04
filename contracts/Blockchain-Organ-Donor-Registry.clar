@@ -15,6 +15,12 @@
 (define-constant ERR_OVERRIDE_EXISTS (err u112))
 (define-constant EMERGENCY_DURATION u144)
 
+(define-constant ERR_INVALID_TIMEFRAME (err u120))
+(define-constant ERR_WINDOW_NOT_FOUND (err u121))
+(define-constant ERR_WINDOW_EXPIRED (err u122))
+
+(define-data-var next-window-id uint u1)
+
 (define-data-var next-override-id uint u1)
 
 (define-data-var next-notification-id uint u1)
@@ -417,4 +423,89 @@
     )
     false
   )
+)
+
+
+
+(define-map availability-windows
+  uint
+  {
+    donor-id: uint,
+    organ: (string-ascii 20),
+    available-from: uint,
+    available-until: uint,
+    created-block: uint,
+    active: bool
+  }
+)
+
+(define-map donor-windows
+  uint
+  (list 5 uint)
+)
+
+(define-public (set-organ-availability (organ (string-ascii 20)) (available-from uint) (available-until uint))
+  (let
+    (
+      (donor-id (unwrap! (map-get? donor-by-wallet tx-sender) ERR_NOT_REGISTERED))
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+      (window-id (var-get next-window-id))
+      (current-windows (default-to (list) (map-get? donor-windows donor-id)))
+    )
+    (asserts! (get active donor) ERR_NOT_REGISTERED)
+    (asserts! (is-valid-organ organ) ERR_INVALID_ORGAN)
+    (asserts! (is-some (index-of (get organs donor) organ)) ERR_INVALID_ORGAN)
+    (asserts! (> available-until available-from) ERR_INVALID_TIMEFRAME)
+    (asserts! (> available-from stacks-block-height) ERR_INVALID_TIMEFRAME)
+    (map-set availability-windows window-id {
+      donor-id: donor-id,
+      organ: organ,
+      available-from: available-from,
+      available-until: available-until,
+      created-block: stacks-block-height,
+      active: true
+    })
+    (map-set donor-windows donor-id 
+      (unwrap! (as-max-len? (append current-windows window-id) u5) ERR_INVALID_TIMEFRAME))
+    (var-set next-window-id (+ window-id u1))
+    (ok window-id)
+  )
+)
+
+(define-public (close-availability-window (window-id uint))
+  (let
+    (
+      (window-data (unwrap! (map-get? availability-windows window-id) ERR_WINDOW_NOT_FOUND))
+      (donor-id (get donor-id window-data))
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get wallet donor)) ERR_UNAUTHORIZED)
+    (map-set availability-windows window-id (merge window-data { active: false }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-available-windows-count)
+  (- (var-get next-window-id) u1)
+)
+
+
+(define-read-only (is-window-available-for-timeframe (window-id uint) (organ (string-ascii 20)) (needed-by uint))
+  (match (map-get? availability-windows window-id)
+    window-data (and
+      (get active window-data)
+      (is-eq (get organ window-data) organ)
+      (<= (get available-from window-data) needed-by)
+      (>= (get available-until window-data) needed-by)
+    )
+    false
+  )
+)
+
+(define-read-only (get-availability-window (window-id uint))
+  (map-get? availability-windows window-id)
+)
+
+(define-read-only (get-donor-availability-windows (donor-id uint))
+  (map-get? donor-windows donor-id)
 )
