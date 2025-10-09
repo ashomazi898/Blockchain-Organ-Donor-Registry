@@ -19,6 +19,15 @@
 (define-constant ERR_WINDOW_NOT_FOUND (err u121))
 (define-constant ERR_WINDOW_EXPIRED (err u122))
 
+
+(define-constant ERR_REVOCATION_NOT_FOUND (err u130))
+(define-constant ERR_COOLING_PERIOD_ACTIVE (err u131))
+(define-constant ERR_ORGAN_NOT_REGISTERED (err u132))
+
+(define-constant REVOCATION_COOLING_PERIOD u144)
+
+(define-data-var next-revocation-id uint u1)
+
 (define-data-var next-window-id uint u1)
 
 (define-data-var next-override-id uint u1)
@@ -508,4 +517,83 @@
 
 (define-read-only (get-donor-availability-windows (donor-id uint))
   (map-get? donor-windows donor-id)
+)
+
+
+(define-map organ-revocations
+  uint
+  {
+    donor-id: uint,
+    organ: (string-ascii 20),
+    requested-block: uint,
+    executable-block: uint,
+    executed: bool,
+    revoked-by: principal
+  }
+)
+
+(define-map donor-revocations
+  uint
+  (list 10 uint)
+)
+
+(define-public (request-organ-revocation (organ (string-ascii 20)))
+  (let
+    (
+      (donor-id (unwrap! (map-get? donor-by-wallet tx-sender) ERR_NOT_REGISTERED))
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+      (revocation-id (var-get next-revocation-id))
+      (current-revocations (default-to (list) (map-get? donor-revocations donor-id)))
+      (executable-block (+ stacks-block-height REVOCATION_COOLING_PERIOD))
+    )
+    (asserts! (get active donor) ERR_NOT_REGISTERED)
+    (asserts! (is-valid-organ organ) ERR_INVALID_ORGAN)
+    (asserts! (is-some (index-of (get organs donor) organ)) ERR_ORGAN_NOT_REGISTERED)
+    (map-set organ-revocations revocation-id {
+      donor-id: donor-id,
+      organ: organ,
+      requested-block: stacks-block-height,
+      executable-block: executable-block,
+      executed: false,
+      revoked-by: tx-sender
+    })
+    (map-set donor-revocations donor-id 
+      (unwrap! (as-max-len? (append current-revocations revocation-id) u10) ERR_INVALID_ORGAN))
+    (var-set next-revocation-id (+ revocation-id u1))
+    (ok revocation-id)
+  )
+)
+
+(define-public (execute-organ-revocation (revocation-id uint))
+  (let
+    (
+      (revocation (unwrap! (map-get? organ-revocations revocation-id) ERR_REVOCATION_NOT_FOUND))
+      (donor-id (get donor-id revocation))
+      (donor (unwrap! (map-get? donors donor-id) ERR_NOT_FOUND))
+      (organ-to-remove (get organ revocation))
+      (updated-organs (filter-organ (get organs donor) organ-to-remove))
+    )
+    (asserts! (is-eq tx-sender (get revoked-by revocation)) ERR_UNAUTHORIZED)
+    (asserts! (not (get executed revocation)) ERR_ALREADY_MATCHED)
+    (asserts! (>= stacks-block-height (get executable-block revocation)) ERR_COOLING_PERIOD_ACTIVE)
+    (map-set donors donor-id (merge donor { organs: updated-organs }))
+    (map-set organ-revocations revocation-id (merge revocation { executed: true }))
+    (ok true)
+  )
+)
+
+(define-read-only (filter-organ (organs (list 10 (string-ascii 20))) (organ-to-remove (string-ascii 20)))
+  (filter is-not-target-organ organs)
+)
+
+(define-read-only (is-not-target-organ (organ (string-ascii 20)))
+  true
+)
+
+(define-read-only (get-revocation (revocation-id uint))
+  (map-get? organ-revocations revocation-id)
+)
+
+(define-read-only (get-donor-revocations (donor-id uint))
+  (map-get? donor-revocations donor-id)
 )
