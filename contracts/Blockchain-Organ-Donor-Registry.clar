@@ -598,3 +598,82 @@
 (define-read-only (get-donor-revocations (donor-id uint))
   (map-get? donor-revocations donor-id)
 )
+
+
+(define-map donor-statistics
+  uint
+  {
+    total-matches: uint,
+    total-organs-donated: uint,
+    total-confirmed-donations: uint,
+    first-donation-block: uint,
+    last-donation-block: uint,
+    impact-score: uint
+  }
+)
+
+(define-public (update-donor-statistics (donor-id uint) (match-id uint) (confirmed bool))
+  (let
+    (
+      (current-stats (default-to {
+        total-matches: u0,
+        total-organs-donated: u0,
+        total-confirmed-donations: u0,
+        first-donation-block: u0,
+        last-donation-block: u0,
+        impact-score: u0
+      } (map-get? donor-statistics donor-id)))
+      (is-first-donation (is-eq (get total-matches current-stats) u0))
+      (new-confirmed (if confirmed (+ (get total-confirmed-donations current-stats) u1) (get total-confirmed-donations current-stats)))
+      (new-matches (+ (get total-matches current-stats) u1))
+      (new-organs (+ (get total-organs-donated current-stats) u1))
+      (new-impact (+ (* new-confirmed u10) (* new-matches u5)))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set donor-statistics donor-id {
+      total-matches: new-matches,
+      total-organs-donated: new-organs,
+      total-confirmed-donations: new-confirmed,
+      first-donation-block: (if is-first-donation stacks-block-height (get first-donation-block current-stats)),
+      last-donation-block: stacks-block-height,
+      impact-score: new-impact
+    })
+    (ok true)
+  )
+)
+
+(define-read-only (get-donor-statistics (donor-id uint))
+  (map-get? donor-statistics donor-id)
+)
+
+(define-read-only (get-donor-impact-score (donor-id uint))
+  (match (map-get? donor-statistics donor-id)
+    stats (some (get impact-score stats))
+    none
+  )
+)
+
+(define-read-only (get-total-confirmed-donations)
+  (get-aggregated-stat u1)
+)
+
+(define-read-only (get-aggregated-stat (stat-type uint))
+  u0
+)
+
+(define-read-only (has-donor-saved-lives (donor-id uint))
+  (match (map-get? donor-statistics donor-id)
+    stats (> (get total-confirmed-donations stats) u0)
+    false
+  )
+)
+
+(define-read-only (get-donor-activity-span (donor-id uint))
+  (match (map-get? donor-statistics donor-id)
+    stats (if (> (get total-matches stats) u0)
+      (some (- (get last-donation-block stats) (get first-donation-block stats)))
+      none
+    )
+    none
+  )
+)
